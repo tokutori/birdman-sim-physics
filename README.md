@@ -29,5 +29,5 @@
 ## 版管理の方針
 
 - `PHYSICS_MODEL_VERSION`: 物理方程式と積分意味論の版である。飛行挙動を変える変更では必ず上げる。消費側は記録・再現の同一性判定にこの値を用いる。
-- crate 版数（`Cargo.toml` の `version`）: 公開 API の版である。破壊的変更で major、互換な追加で minor を上げる。物理意味論の変更とは独立に管理する。
+- crate 版数（`Cargo.toml` の `version`）: 公開 API の版である。1.0 未満の間は破壊的変更で minor、互換な追加・修正で patch を上げる（Cargo の semver 慣行）。1.0 以降は破壊的変更で major、互換な追加で minor、修正で patch を上げる。物理意味論の変更とは独立に管理する。
 - 消費側の固定方法: 消費 repo は git 依存の rev 固定で取り込む。tag や branch への追随は行わない。
