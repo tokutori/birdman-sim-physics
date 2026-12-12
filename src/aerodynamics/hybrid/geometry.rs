@@ -155,9 +155,16 @@ impl<'a> HybridSurfaceGeometry<'a> {
                 let strip_projected_area = projected_span * mean_chord;
                 projected_area += strip_projected_area;
                 surface_area += surface_span * mean_chord;
+                // Exact area centroid of a linear-chord strip: at
+                // fraction t_bar = (c0 + 2 c1) / (3 (c0 + c1)) from the
+                // first station, not the strip midpoint. The scaled
+                // chords give the same ratio without overflow.
+                let centroid_fraction =
+                    (first_chord + 2.0 * second_chord) / (3.0 * (first_chord + second_chord));
                 for axis in 0..3 {
-                    centroid_weighted[axis] +=
-                        strip_projected_area * 0.5 * (first[axis] + second[axis]);
+                    centroid_weighted[axis] += strip_projected_area
+                        * ((1.0 - centroid_fraction) * first[axis]
+                            + centroid_fraction * second[axis]);
                 }
                 projected_chord_squared += projected_span * squared_chord_integral;
                 surface_chord_squared += surface_span * squared_chord_integral;
@@ -282,12 +289,69 @@ impl<'a> HybridSurfaceGeometry<'a> {
     }
 }
 
+/// Post-stall decay of one surface's local lift slope, owned by the
+/// surface data: beyond the stall angle the local lift slope is the
+/// pre-stall slope times `residual_slope_ratio` (zero for a flat
+/// post-stall lift curve, negative for a lift drop).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(verus_only, vstd::prelude::verus_verify)]
+pub struct PostStallLift {
+    stall_alpha_rad: f64,
+    residual_slope_ratio: f64,
+}
+
+impl PostStallLift {
+    /// Validates a forward-flow stall angle magnitude and a residual
+    /// slope ratio in `[-1, 1]`; a ratio of one is the linear curve.
+    pub fn try_new(stall_alpha_rad: f64, residual_slope_ratio: f64) -> Result<Self, AeroError> {
+        if !stall_alpha_rad.is_finite() || !residual_slope_ratio.is_finite() {
+            return Err(AeroError::NonFinite);
+        }
+        if stall_alpha_rad <= 0.0
+            || stall_alpha_rad >= core::f64::consts::FRAC_PI_2
+            || !(-1.0..=1.0).contains(&residual_slope_ratio)
+        {
+            return Err(AeroError::InvalidHybridAnchor);
+        }
+        Ok(Self {
+            stall_alpha_rad,
+            residual_slope_ratio,
+        })
+    }
+    /// Returns the stall angle magnitude in radians.
+    pub const fn stall_alpha_rad(self) -> f64 {
+        self.stall_alpha_rad
+    }
+    /// Returns the post-stall slope as a fraction of the pre-stall slope.
+    pub const fn residual_slope_ratio(self) -> f64 {
+        self.residual_slope_ratio
+    }
+    /// Antiderivative of the slope factor: identity inside the stall
+    /// angle, residual-ratio slope outside it, continuous at the break.
+    fn shaped_angle(self, alpha_rad: f64) -> f64 {
+        let magnitude = alpha_rad.abs();
+        if magnitude <= self.stall_alpha_rad {
+            alpha_rad
+        } else {
+            alpha_rad.signum()
+                * (self.stall_alpha_rad
+                    + self.residual_slope_ratio * (magnitude - self.stall_alpha_rad))
+        }
+    }
+}
+
 /// A lift anchor at one geometric local alpha; no induced angle is reapplied.
+///
+/// Without post-stall data the local lift curve is the linear
+/// extrapolation through the anchor. Surface data may attach a
+/// [`PostStallLift`] decay; the physics core invents no stall angle
+/// or residual slope of its own.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(verus_only, vstd::prelude::verus_verify)]
 pub struct HybridAnchor {
     lift_coefficient: f64,
     geometric_alpha_rad: f64,
+    post_stall: Option<PostStallLift>,
 }
 
 impl HybridAnchor {
@@ -302,7 +366,17 @@ impl HybridAnchor {
         Ok(Self {
             lift_coefficient,
             geometric_alpha_rad,
+            post_stall: None,
         })
+    }
+    /// Attaches surface-owned post-stall lift decay. The anchor itself
+    /// must remain a pre-stall reference point.
+    pub fn with_post_stall_lift(mut self, post_stall: PostStallLift) -> Result<Self, AeroError> {
+        if post_stall.stall_alpha_rad <= self.geometric_alpha_rad.abs() {
+            return Err(AeroError::InvalidHybridAnchor);
+        }
+        self.post_stall = Some(post_stall);
+        Ok(self)
     }
     /// Returns CL at the single anchor condition.
     pub const fn lift_coefficient(self) -> f64 {
@@ -311,6 +385,24 @@ impl HybridAnchor {
     /// Returns geometric local anchor alpha in radians.
     pub const fn geometric_alpha_rad(self) -> f64 {
         self.geometric_alpha_rad
+    }
+    /// Returns the attached post-stall decay, if the surface data has one.
+    pub const fn post_stall_lift(self) -> Option<PostStallLift> {
+        self.post_stall
+    }
+    /// Local lift coefficient at a geometric local alpha, as a nonlinear
+    /// difference from the anchor: the pre-stall slope applies inside
+    /// the stall angle and the residual ratio outside it, so an
+    /// increment between two post-stall angles no longer grows at the
+    /// full pre-stall slope. Without post-stall data this is exactly
+    /// the previous linear curve.
+    pub fn lift_coefficient_at(self, slope_per_rad: f64, alpha_rad: f64) -> f64 {
+        let shaped = |alpha: f64| match self.post_stall {
+            Some(post_stall) => post_stall.shaped_angle(alpha),
+            None => alpha,
+        };
+        self.lift_coefficient
+            + slope_per_rad * (shaped(alpha_rad) - shaped(self.geometric_alpha_rad))
     }
 }
 

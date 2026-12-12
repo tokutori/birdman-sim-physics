@@ -3,7 +3,7 @@ mod geometry;
 use continuation::{global_flow, proxy_increment};
 pub use geometry::{
     HybridAnchor, HybridProxy, HybridSection, HybridSurface, HybridSurfaceGeometry,
-    PlanformSymmetry, TailAerodynamics,
+    PlanformSymmetry, PostStallLift, TailAerodynamics,
 };
 
 use super::{GroundEffect, StaticPolar, UniformAir, map_math_error};
@@ -521,10 +521,8 @@ fn linear_proxy_increment(
     }
     let evaluate = || {
         let anchor = proxy.anchor();
-        let actual_lift = anchor.lift_coefficient()
-            + slope * (actual_alpha - anchor.geometric_alpha_rad() + delta);
-        let reference_lift =
-            anchor.lift_coefficient() + slope * (reference_alpha - anchor.geometric_alpha_rad());
+        let actual_lift = anchor.lift_coefficient_at(slope, actual_alpha + delta);
+        let reference_lift = anchor.lift_coefficient_at(slope, reference_alpha);
         let actual_pressure = dynamic_pressure(actual_speed, density)?;
         let force_scale = -proxy.area_m2()
             * (actual_pressure * actual_lift - reference.pressure * reference_lift);
@@ -559,8 +557,7 @@ fn tail_proxy_wrench(
     let evaluate = || {
         let [u, v, w] = proxy.orientation().body_to_local_vector(velocity)?;
         let in_plane = hypot2(u, w);
-        let lift_coefficient = proxy.anchor().lift_coefficient()
-            + slope * (alpha - proxy.anchor().geometric_alpha_rad());
+        let lift_coefficient = proxy.anchor().lift_coefficient_at(slope, alpha);
         let induced_drag_coefficient = ground_effect.factor() * lift_coefficient * lift_coefficient
             / (core::f64::consts::PI * aspect_ratio * coefficients.span_efficiency());
         let drag_coefficient = coefficients.zero_lift_drag_coefficient() + induced_drag_coefficient;

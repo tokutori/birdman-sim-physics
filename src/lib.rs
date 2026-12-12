@@ -27,7 +27,7 @@ pub use aerodynamics::{
     AerodynamicLoadProvider, DragBreakdown, ElementOrientation, ElementReference, ElementalFlow,
     FlowAngles, GroundEffect, HybridAerodynamicLoad, HybridAnchor, HybridEvaluation, HybridModel,
     HybridProxy, HybridSection, HybridSurface, HybridSurfaceGeometry, PlanformSymmetry,
-    PolarAnalysisMethod, PolarMomentAxes, StaticPolar, StaticPolarCoefficients,
+    PolarAnalysisMethod, PolarMomentAxes, PostStallLift, StaticPolar, StaticPolarCoefficients,
     StaticPolarEvaluation, StaticPolarHeightLevel, StaticPolarLoad, StaticPolarMetadata,
     StaticPolarRow, TailAerodynamics, TailIncidence, UniformAir,
 };
@@ -82,7 +82,14 @@ pub const PHYSICS_HZ: u32 = 100;
 ///
 /// Increment when the same validated model and tick-input sequence can produce a
 /// different physical trajectory or terminal state.
-pub const PHYSICS_MODEL_VERSION: u32 = 11;
+///
+/// Version 12: upstream rate-target bounds no longer stop the inner PID
+/// integrals, mixed Euler/body-rate control axes solve the joint
+/// kinematics, height-level trim shares the effective-coefficient path,
+/// and the surface area centroid uses the exact linear-chord fraction.
+/// The opt-in post-stall lift decay added alongside does not by itself
+/// change any existing model's trajectory.
+pub const PHYSICS_MODEL_VERSION: u32 = 12;
 
 /// Fixed simulation timestep in seconds.
 pub const PHYSICS_DT_SECONDS: f64 = 1.0 / PHYSICS_HZ as f64;

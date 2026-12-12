@@ -446,6 +446,37 @@ impl<'a> StaticPolar<'a> {
         low.interpolate(high, fraction)
     }
 
+    /// Returns the coefficients actually used at an angle of attack and
+    /// surface-effect operating point: the single effective-coefficient
+    /// path shared by load evaluation and trim solving.
+    ///
+    /// With height levels, every column comes from the height slice
+    /// interpolated at the operating point's height ratio and no factor
+    /// is applied on top, because the slices already carry the surface
+    /// effect. Without levels, the free-air table is used and the
+    /// factor scales its induced-drag column.
+    pub fn effective_coefficients_at(
+        self,
+        alpha_rad: f64,
+        ground_effect: GroundEffect,
+    ) -> Result<StaticPolarCoefficients, AeroError> {
+        let table_coefficients =
+            self.coefficients_at_height(alpha_rad, ground_effect.height_ratio())?;
+        if self.height_levels.is_empty() {
+            StaticPolarCoefficients::try_new(
+                table_coefficients.lift,
+                table_coefficients.induced_drag * ground_effect.factor(),
+                table_coefficients.profile_drag,
+                table_coefficients.side_force,
+                table_coefficients.roll_moment,
+                table_coefficients.pitch_moment,
+                table_coefficients.yaw_moment,
+            )
+        } else {
+            Ok(table_coefficients)
+        }
+    }
+
     /// Computes the whole-aircraft surface-effect factor for a flight state.
     ///
     /// The height is the vertical distance from the lifting surface's
@@ -473,8 +504,8 @@ impl<'a> StaticPolar<'a> {
     /// Wind-axis moments use the beta-zero rotation after dimensionalization. Zero or
     /// purely lateral flow has no alpha and is rejected; the hybrid all-points-zero
     /// exception belongs to its complete local-flow evaluator, not this component.
-    /// The supplied surface-effect factor scales the interpolated induced-drag
-    /// column; the returned coefficients carry the scaled value actually used.
+    /// Coefficients come from [`StaticPolar::effective_coefficients_at`];
+    /// the returned coefficients are the effective values actually used.
     pub fn evaluate_body_velocity(
         self,
         velocity_body_mps: BodyVector,
@@ -493,25 +524,7 @@ impl<'a> StaticPolar<'a> {
         }
         let alpha_rad = atan2(w, u);
         let beta_rad = atan2(v, h);
-        let table_coefficients =
-            self.coefficients_at_height(alpha_rad, ground_effect.height_ratio())?;
-        // With height levels, the slices carry the surface effect in every
-        // column, so no factor is applied. Without levels, the factor keeps
-        // scaling the free-air induced drag as before.
-        let induced_drag = if self.height_levels.is_empty() {
-            table_coefficients.induced_drag * ground_effect.factor()
-        } else {
-            table_coefficients.induced_drag
-        };
-        let coefficients = StaticPolarCoefficients::try_new(
-            table_coefficients.lift,
-            induced_drag,
-            table_coefficients.profile_drag,
-            table_coefficients.side_force,
-            table_coefficients.roll_moment,
-            table_coefficients.pitch_moment,
-            table_coefficients.yaw_moment,
-        )?;
+        let coefficients = self.effective_coefficients_at(alpha_rad, ground_effect)?;
         let dynamic_pressure_pascal = 0.5 * density_kg_m3 * speed * speed;
         let dynamic_area = dynamic_pressure_pascal * self.reference.area_square_meters;
         if !dynamic_area.is_finite() {

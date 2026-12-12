@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
     ElementReference, InertiaTensor, PilotAcceleration, PolarAnalysisMethod, PolarMomentAxes,
-    StaticPolarLoad, StaticPolarMetadata, StaticPolarRow, WindField, advance,
+    StaticPolarHeightLevel, StaticPolarLoad, StaticPolarMetadata, StaticPolarRow, WindField,
+    advance,
 };
 
 fn aircraft(pilot_offset: f64) -> AircraftModel {
@@ -148,6 +149,57 @@ fn surface_effect_conditions_scale_the_solved_trim() {
     // different solved angle of attack.
     assert!(trimmed.gamma_rad() > free.gamma_rad());
     assert!(trimmed.alpha_rad() != free.alpha_rad());
+}
+
+#[test]
+fn height_level_trim_uses_slice_coefficients_without_double_scaling() {
+    // Base table: lift 0.4..1.2, induced drag 0.02. The height slice at
+    // h/b = 0.125 carries lift 0.8..1.6 and induced drag 0.01; the
+    // operating point below (0.25 m over the 2 m span, factor 0.8) has
+    // exactly that implied height ratio. Trim must solve with the slice
+    // coefficients as-is: neither the base table nor an extra factor
+    // of 0.8 on the slice induced drag (which would give 0.008).
+    let base_rows = rows(0.0, 0.0, 0.0);
+    let level_rows = [(0.0, 0.8), (0.1, 1.6)].map(|(alpha, lift)| {
+        StaticPolarRow::try_new(
+            alpha,
+            StaticPolarCoefficients::try_new(lift, 0.01, 0.03, 0.0, 0.0, 0.01, 0.0).unwrap(),
+        )
+        .unwrap()
+    });
+    let levels = [StaticPolarHeightLevel::try_new(0.125, &level_rows).unwrap()];
+    let polar = polar(&base_rows).with_height_levels(&levels).unwrap();
+    let factor = GroundEffect::from_height_above_surface(0.25, 2.0).unwrap();
+    let ge_conditions = SteadyGlideConditions::try_new(
+        10.0,
+        1.2,
+        Gravity::try_new(9.80665).unwrap(),
+        [0.0, 0.1],
+        factor,
+    )
+    .unwrap();
+    let trimmed = SteadyGlideTrim::try_new(aircraft(0.0), polar, ge_conditions).unwrap();
+    assert_eq!(
+        trimmed.coefficients(),
+        polar
+            .effective_coefficients_at(trimmed.alpha_rad(), factor)
+            .unwrap()
+    );
+    assert!((trimmed.coefficients().induced_drag() - 0.01).abs() < 1.0e-15);
+    // Lift comes from the slice (0.8 at alpha = 0), not the base table.
+    assert!(trimmed.coefficients().lift() > 0.8);
+    // Without levels the same operating point scales the base induced
+    // drag by the factor, through the same effective path.
+    let plain = self::polar(&base_rows);
+    assert!(
+        (plain
+            .effective_coefficients_at(0.0, factor)
+            .unwrap()
+            .induced_drag()
+            - 0.02 * factor.factor())
+        .abs()
+            < 1.0e-15
+    );
 }
 
 #[test]

@@ -159,24 +159,16 @@ impl SteadyGlideTrim {
             return Err(SteadyGlideError::InvalidConditions);
         }
         let required_norm = weight / dynamic_area;
-        let scaled = |coefficients: StaticPolarCoefficients| {
-            StaticPolarCoefficients::try_new(
-                coefficients.lift(),
-                coefficients.induced_drag() * conditions.ground_effect.factor(),
-                coefficients.profile_drag(),
-                coefficients.side_force(),
-                coefficients.roll_moment(),
-                coefficients.pitch_moment(),
-                coefficients.yaw_moment(),
-            )
-            .map_err(SteadyGlideError::Aerodynamics)
+        // The trim search uses the same effective coefficients as load
+        // evaluation: height-level slices already carry the surface
+        // effect, so no factor is applied on top of them here either.
+        let effective = |alpha: f64| {
+            polar
+                .effective_coefficients_at(alpha, conditions.ground_effect)
+                .map_err(SteadyGlideError::Aerodynamics)
         };
         let residual = |alpha: f64| {
-            let coefficients = scaled(
-                polar
-                    .coefficients_at(alpha)
-                    .map_err(SteadyGlideError::Aerodynamics)?,
-            )?;
+            let coefficients = effective(alpha)?;
             let drag = coefficients
                 .drag()
                 .map_err(SteadyGlideError::Aerodynamics)?;
@@ -218,11 +210,7 @@ impl SteadyGlideTrim {
             }
         }
         let alpha_rad = 0.5 * lower + 0.5 * upper;
-        let coefficients = scaled(
-            polar
-                .coefficients_at(alpha_rad)
-                .map_err(SteadyGlideError::Aerodynamics)?,
-        )?;
+        let coefficients = effective(alpha_rad)?;
         let drag = coefficients
             .drag()
             .map_err(SteadyGlideError::Aerodynamics)?;
@@ -234,8 +222,8 @@ impl SteadyGlideTrim {
             conditions.airspeed_mps * libm::sin(alpha_rad),
         )
         .map_err(SteadyGlideError::Math)?;
-        // The balance residual above and this wrench apply the same
-        // surface-effect factor, taken from the conditions.
+        // The balance residual above and this wrench share the polar's
+        // effective-coefficient path at the conditions' operating point.
         let wrench = polar
             .evaluate_body_velocity(
                 body_velocity,
@@ -322,8 +310,8 @@ impl SteadyGlideTrim {
         self.pilot_position_m
     }
 
-    /// Returns the seven trim coefficients at the solved angle of attack,
-    /// with the induced drag scaled by the conditions' surface-effect factor.
+    /// Returns the seven effective trim coefficients at the solved angle
+    /// of attack and the conditions' surface-effect operating point.
     pub const fn coefficients(self) -> StaticPolarCoefficients {
         self.coefficients
     }

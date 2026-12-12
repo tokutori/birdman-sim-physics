@@ -5,8 +5,8 @@ mod hybrid;
 mod polar;
 pub use hybrid::{
     DragBreakdown, HybridAerodynamicLoad, HybridAnchor, HybridEvaluation, HybridModel, HybridProxy,
-    HybridSection, HybridSurface, HybridSurfaceGeometry, PlanformSymmetry, TailAerodynamics,
-    TailIncidence,
+    HybridSection, HybridSurface, HybridSurfaceGeometry, PlanformSymmetry, PostStallLift,
+    TailAerodynamics, TailIncidence,
 };
 pub use polar::{
     AerodynamicLoadProvider, PolarAnalysisMethod, PolarMomentAxes, StaticPolar,

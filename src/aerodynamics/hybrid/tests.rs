@@ -352,6 +352,122 @@ impl Fixture {
 }
 
 #[test]
+fn post_stall_lift_decay_sensitivity_of_the_local_increment() {
+    // Sensitivity oracle: slope 4.5 /rad, stall at 15 degrees, anchor
+    // CL = 0 at alpha = 0. Between two post-stall angles (reference
+    // 20 degrees, actual 25 degrees) the linear curve gives a local
+    // lift increment of 4.5 * 5 degrees = 0.3927; a flat post-stall
+    // curve (ratio 0) gives 0 and a lift-drop curve (ratio -0.2)
+    // gives -0.0785. Crossing the break (10 to 20 degrees) the flat
+    // curve keeps only the pre-stall part, 0.3927 of the linear 0.7854.
+    let degree = core::f64::consts::PI / 180.0;
+    let slope = 4.5;
+    let anchor = |ratio: Option<f64>| {
+        let anchor = HybridAnchor::try_new(0.0, 0.0).unwrap();
+        match ratio {
+            Some(ratio) => anchor
+                .with_post_stall_lift(PostStallLift::try_new(15.0 * degree, ratio).unwrap())
+                .unwrap(),
+            None => anchor,
+        }
+    };
+    let increment = |ratio: Option<f64>, reference: f64, actual: f64| {
+        let anchor = anchor(ratio);
+        anchor.lift_coefficient_at(slope, actual) - anchor.lift_coefficient_at(slope, reference)
+    };
+    near(
+        increment(None, 20.0 * degree, 25.0 * degree),
+        22.5 * degree,
+        1.0e-14,
+    );
+    near(
+        increment(Some(1.0), 20.0 * degree, 25.0 * degree),
+        22.5 * degree,
+        1.0e-14,
+    );
+    near(
+        increment(Some(0.0), 20.0 * degree, 25.0 * degree),
+        0.0,
+        1.0e-15,
+    );
+    near(
+        increment(Some(-0.2), 20.0 * degree, 25.0 * degree),
+        -4.5 * degree,
+        1.0e-14,
+    );
+    near(
+        increment(Some(0.0), 10.0 * degree, 20.0 * degree),
+        22.5 * degree,
+        1.0e-14,
+    );
+    // Pre-stall increments are unchanged by the decay.
+    near(
+        increment(Some(0.0), 5.0 * degree, 10.0 * degree),
+        increment(None, 5.0 * degree, 10.0 * degree),
+        1.0e-15,
+    );
+    // Validation: stall angle and ratio domains, pre-stall anchor.
+    assert!(PostStallLift::try_new(0.0, 0.0).is_err());
+    assert!(PostStallLift::try_new(0.25, 1.5).is_err());
+    assert!(PostStallLift::try_new(0.25, f64::NAN).is_err());
+    assert!(
+        HybridAnchor::try_new(0.0, 0.3)
+            .unwrap()
+            .with_post_stall_lift(PostStallLift::try_new(0.25, 0.0).unwrap())
+            .is_err()
+    );
+
+    // The same sensitivity reaches the proxy force: a 2 m2 strip at
+    // 10 m/s in 1.2 kg/m3 air (q = 60 Pa) with the reference flow at
+    // 20 degrees and the actual flow at 25 degrees. The increment
+    // force is -area * q * delta_CL along body z.
+    let sections = [
+        section([0.0, -2.0, 0.0], 1.0),
+        section([0.0, 2.0, 0.0], 1.0),
+    ];
+    let geometry = HybridSurfaceGeometry::try_new(
+        HybridSurfaceRole::MainWing,
+        &sections,
+        PlanformSymmetry::MirrorSpan,
+    )
+    .unwrap();
+    let flow = |alpha: f64| vector([10.0 * libm::cos(alpha), 0.0, 10.0 * libm::sin(alpha)]);
+    for (ratio, expected_force_z) in [
+        (None, -47.123_889_803_846_9),
+        (Some(0.0), 0.0),
+        (Some(-0.2), 9.424_777_960_769_38),
+    ] {
+        let proxy = HybridProxy::try_new(
+            geometry,
+            [-2.0, 0.0],
+            ElementOrientation::IDENTITY,
+            anchor(ratio),
+        )
+        .unwrap();
+        let (increment, _, _) = proxy_increment(
+            proxy,
+            flow(25.0 * degree),
+            ProxyReference {
+                velocity: flow(20.0 * degree),
+                speed: 10.0,
+                pressure: 60.0,
+            },
+            1.2,
+            slope,
+            0.0,
+            None,
+            GroundEffect::FREE_AIR,
+        )
+        .unwrap();
+        near(
+            increment.force_body_newtons().components()[2],
+            expected_force_z,
+            1.0e-9,
+        );
+    }
+}
+
+#[test]
 fn linear_chord_squared_integral_and_area_centroid_are_exact() {
     let sections = [
         section([-2.0, 0.0, 0.0], 1.0),
@@ -381,8 +497,11 @@ fn linear_chord_squared_integral_and_area_centroid_are_exact() {
 
 #[test]
 fn quarter_chord_centroid_is_the_projected_area_weighted_mean() {
-    // Strip areas are 3 and 2 (span 2 each, mean chords 1.5 and 1.0), with
-    // quarter-chord midpoints [0.5, -1, 0.25] and [1, 1, 0.5].
+    // Strip areas are 3 and 2 (span 2 each, mean chords 1.5 and 1.0).
+    // Each strip's exact area centroid sits at fraction
+    // t_bar = (c0 + 2 c1) / (3 (c0 + c1)) along the strip: 4/9 for the
+    // tapered strip (point [4/9, -10/9, 2/9]) and 1/2 for the constant
+    // strip (point [1, 1, 0.5]), not at the strip midpoints.
     let sections = [
         section([0.0, -2.0, 0.0], 2.0),
         section([1.0, 0.0, 0.5], 1.0),
@@ -395,12 +514,35 @@ fn quarter_chord_centroid_is_the_projected_area_weighted_mean() {
     )
     .unwrap();
     let centroid = geometry.quarter_chord_centroid().components();
-    near(centroid[0], 0.7, 1.0e-14);
-    near(centroid[1], -0.2, 1.0e-14);
-    near(centroid[2], 0.35, 1.0e-14);
+    near(centroid[0], 2.0 / 3.0, 1.0e-14);
+    near(centroid[1], -4.0 / 15.0, 1.0e-14);
+    near(centroid[2], 1.0 / 3.0, 1.0e-14);
+    // The whole-surface centroid of a single strip equals the strip
+    // proxy's action point, which already used the exact fraction.
+    let single = HybridSurfaceGeometry::try_new(
+        HybridSurfaceRole::MainWing,
+        &sections[..2],
+        PlanformSymmetry::Unrestricted,
+    )
+    .unwrap();
+    let proxy = HybridProxy::try_new(
+        single,
+        [-2.0, 0.0],
+        ElementOrientation::IDENTITY,
+        HybridAnchor::try_new(0.0, 0.0).unwrap(),
+    )
+    .unwrap();
+    for axis in 0..3 {
+        near(
+            single.quarter_chord_centroid().components()[axis],
+            proxy.point().components()[axis],
+            1.0e-14,
+        );
+    }
 
-    // A symmetric dihedral wing keeps its centroid on the centreline, above
-    // the datum by the strips' mean quarter-chord rise.
+    // A symmetric dihedral wing keeps its centroid on the centreline.
+    // Each strip's centroid fraction (7/12 and 5/12) puts its point at
+    // z = -5/24, above the datum by less than the midpoint mean -0.25.
     let sections = [
         section([0.0, -2.0, -0.5], 0.5),
         section([0.0, 0.0, 0.0], 1.5),
@@ -415,7 +557,7 @@ fn quarter_chord_centroid_is_the_projected_area_weighted_mean() {
     let centroid = geometry.quarter_chord_centroid().components();
     near(centroid[0], 0.0, 1.0e-14);
     near(centroid[1], 0.0, 1.0e-14);
-    near(centroid[2], -0.25, 1.0e-14);
+    near(centroid[2], -5.0 / 24.0, 1.0e-14);
 }
 
 #[test]
